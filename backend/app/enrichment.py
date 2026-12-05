@@ -132,6 +132,12 @@ class EnrichmentService:
             return None
         return _asset_inventory().get(host.casefold())
 
+    def asset_inventory(self) -> list[AssetContext]:
+        return sorted(
+            _asset_inventory().values(),
+            key=lambda asset: asset.host.casefold(),
+        )
+
     def reputation_for_ip(self, value: str) -> IPReputation:
         address = ipaddress.ip_address(value)
         normalized_ip = str(address)

@@ -139,6 +139,18 @@ def test_ingestion_groups_alerts_and_returns_persisted_evidence(tmp_path) -> Non
                 "AUTH-FAIL-001",
                 "AUTH-SUCCESS-002",
             ]
+
+            alerts = await client.get("/api/alerts", params={"limit": 1})
+            assert alerts.status_code == 200
+            assert len(alerts.json()) == 1
+            assert alerts.json()[0]["rule_id"] == "AUTH-SUCCESS-002"
+
+            assets = await client.get("/api/assets")
+            assert assets.status_code == 200
+            assert [asset["host"] for asset in assets.json()] == [
+                "win-srv-01.lab",
+                "workstation-17.lab",
+            ]
         await engine.dispose()
 
     asyncio.run(exercise_api())

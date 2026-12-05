@@ -2,7 +2,7 @@ from datetime import datetime, timezone
 from typing import Any
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
@@ -17,6 +17,7 @@ from app.correlation import (
 )
 from app.database import get_session
 from app.enrichment import (
+    AssetContext,
     IncidentEnrichment,
     enrichment_service,
 )
@@ -193,6 +194,24 @@ async def list_incidents(
         )
     )
     return [_summary(incident) for incident in incidents]
+
+
+@router.get("/alerts", response_model=list[AlertRead])
+async def list_alerts(
+    limit: int = Query(default=200, ge=1, le=500),
+    session: AsyncSession = Depends(get_session),
+) -> list[AlertRead]:
+    alerts = await session.scalars(
+        select(Alert)
+        .order_by(Alert.timestamp.desc())
+        .limit(limit)
+    )
+    return [AlertRead.model_validate(alert) for alert in alerts]
+
+
+@router.get("/assets", response_model=list[AssetContext])
+async def list_assets() -> list[AssetContext]:
+    return enrichment_service.asset_inventory()
 
 
 @router.get("/incidents/{incident_id}", response_model=IncidentDetail)

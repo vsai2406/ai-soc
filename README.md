@@ -97,6 +97,20 @@ returns the score components so analysts can inspect the reason. The demo
 correlates on the first available entity in this order: host, user, source IP,
 destination IP.
 
+## Dashboard workspaces
+
+The left navigation opens the incident console, investigation workspace, asset
+inventory, and recent telemetry. Queue filtering, global search (`Ctrl+K`),
+priority notifications, incident feedback, and refresh controls are interactive.
+The investigation workspace requests validated, evidence-cited analysis from the
+configured LLM provider; without a provider key it displays the API error
+instead of presenting a fabricated summary. Response recommendations remain
+suggestions and are never executed.
+
+The asset inventory is read from `samples/asset-inventory.csv`. The telemetry
+workspace uses `GET /api/alerts?limit=200` (up to 500 alerts), and the complete
+configured inventory is available at `GET /api/assets`.
+
 ## Deploy with Render
 
 The repository includes a Render Blueprint at `render.yaml`. It creates:

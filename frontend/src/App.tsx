@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import {
   Activity,
@@ -10,6 +10,7 @@ import {
   Clock3,
   Crosshair,
   Database,
+  FileSearch,
   Fingerprint,
   Gauge,
   Globe2,
@@ -28,6 +29,15 @@ import {
 
 type Severity = "low" | "medium" | "high" | "critical";
 type DetailTab = "overview" | "timeline" | "attack" | "response";
+type WorkspaceView = "console" | "investigate" | "assets" | "telemetry";
+
+type Asset = {
+  asset_id: string;
+  host: string;
+  criticality: string;
+  owner: string;
+  environment: string;
+};
 
 type Incident = {
   id: string;
@@ -42,6 +52,7 @@ type Incident = {
 
 type Alert = {
   id: string;
+  incident_id: string;
   timestamp: string;
   source: string;
   host: string | null;
@@ -55,6 +66,26 @@ type Alert = {
 };
 
 type IncidentDetail = Incident & { alerts: Alert[] };
+
+type Investigation = {
+  summary: string;
+  likely_attack_stage: string;
+  technique_reasoning: Array<{
+    technique_id: string;
+    reasoning: string;
+    evidence_alert_ids: string[];
+  }>;
+  response_steps: Array<{
+    phase: string;
+    recommendation: string;
+    evidence_alert_ids: string[];
+  }>;
+  confidence: "low" | "medium" | "high";
+  evidence_citations: Array<{
+    alert_id: string;
+    excerpt: string;
+  }>;
+};
 
 type Technique = {
   technique_id: string;
@@ -122,13 +153,29 @@ export default function App() {
   const [enrichment, setEnrichment] = useState<Enrichment | null>(null);
   const [suggestions, setSuggestions] = useState<ResponseSuggestion[]>([]);
   const [tab, setTab] = useState<DetailTab>("overview");
+  const [view, setView] = useState<WorkspaceView>("console");
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
   const [search, setSearch] = useState("");
   const [feedback, setFeedback] = useState<"true" | "false" | null>(null);
+  const [assets, setAssets] = useState<Asset[]>([]);
+  const [alerts, setAlerts] = useState<Alert[]>([]);
+  const [pageLoading, setPageLoading] = useState(false);
+  const [pageError, setPageError] = useState("");
+  const [investigation, setInvestigation] = useState<Investigation | null>(null);
+  const [investigationLoading, setInvestigationLoading] = useState(false);
+  const [investigationError, setInvestigationError] = useState("");
+  const [filterOpen, setFilterOpen] = useState(false);
+  const [severityFilter, setSeverityFilter] = useState<Severity | "all">("all");
+  const [notificationsOpen, setNotificationsOpen] = useState(false);
+  const searchRef = useRef<HTMLInputElement>(null);
 
   async function loadIncident(id: string) {
-    setFeedback(null);
+    if (selected?.id !== id) {
+      setFeedback(null);
+      setInvestigation(null);
+      setInvestigationError("");
+    }
     try {
       const [detailResponse, mappingResponse, enrichmentResponse, suggestionResponse] =
         await Promise.all([
@@ -144,11 +191,19 @@ export default function App() {
       if (mappingResponse.ok) {
         const mapping = await mappingResponse.json();
         setTechniques(mapping.techniques ?? []);
+      } else {
+        setTechniques([]);
       }
-      if (enrichmentResponse.ok) setEnrichment((await enrichmentResponse.json()) as Enrichment);
+      if (enrichmentResponse.ok) {
+        setEnrichment((await enrichmentResponse.json()) as Enrichment);
+      } else {
+        setEnrichment(null);
+      }
       if (suggestionResponse.ok) {
         const response = await suggestionResponse.json();
         setSuggestions(response.suggestions ?? []);
+      } else {
+        setSuggestions([]);
       }
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : "Could not load incident details");
@@ -167,7 +222,12 @@ export default function App() {
         const stillExists = result.some((incident) => incident.id === selected.id);
         if (stillExists) await loadIncident(selected.id);
         else if (result[0]) await loadIncident(result[0].id);
-        else setSelected(null);
+        else {
+          setSelected(null);
+          setTechniques([]);
+          setEnrichment(null);
+          setSuggestions([]);
+        }
       } else if (result[0]) {
         await loadIncident(result[0].id);
       }
@@ -175,6 +235,73 @@ export default function App() {
       setError(caught instanceof Error ? caught.message : "Could not load incidents");
     } finally {
       setLoading(false);
+    }
+  }
+
+  async function loadAssets() {
+    setPageLoading(true);
+    setPageError("");
+    try {
+      const response = await fetch(`${API_URL}/api/assets`);
+      if (!response.ok) throw new Error(`Asset request failed (${response.status})`);
+      setAssets((await response.json()) as Asset[]);
+    } catch (caught) {
+      setPageError(caught instanceof Error ? caught.message : "Could not load assets");
+    } finally {
+      setPageLoading(false);
+    }
+  }
+
+  async function loadTelemetry() {
+    setPageLoading(true);
+    setPageError("");
+    try {
+      const response = await fetch(`${API_URL}/api/alerts?limit=200`);
+      if (!response.ok) throw new Error(`Telemetry request failed (${response.status})`);
+      setAlerts((await response.json()) as Alert[]);
+    } catch (caught) {
+      setPageError(caught instanceof Error ? caught.message : "Could not load telemetry");
+    } finally {
+      setPageLoading(false);
+    }
+  }
+
+  async function generateInvestigation() {
+    if (!selected) return;
+    setInvestigationLoading(true);
+    setInvestigationError("");
+    setInvestigation(null);
+    try {
+      const response = await fetch(
+        `${API_URL}/api/incidents/${selected.id}/investigation`,
+      );
+      if (!response.ok) {
+        let detail = `Investigation request failed (${response.status})`;
+        try {
+          const body = (await response.json()) as { detail?: unknown };
+          if (typeof body.detail === "string") detail = body.detail;
+        } catch {
+          // Keep the HTTP status message when the server does not return JSON.
+        }
+        throw new Error(detail);
+      }
+      setInvestigation((await response.json()) as Investigation);
+    } catch (caught) {
+      setInvestigationError(
+        caught instanceof Error ? caught.message : "Could not generate investigation",
+      );
+    } finally {
+      setInvestigationLoading(false);
+    }
+  }
+
+  function refreshCurrentView() {
+    if (view === "assets") {
+      void loadAssets();
+    } else if (view === "telemetry") {
+      void loadTelemetry();
+    } else {
+      void loadIncidents();
     }
   }
 
@@ -202,33 +329,105 @@ export default function App() {
     return () => window.clearInterval(timer);
   }, []);
 
+  useEffect(() => {
+    if (view === "assets") void loadAssets();
+    if (view === "telemetry") void loadTelemetry();
+  }, [view]);
+
+  useEffect(() => {
+    function focusSearch(event: KeyboardEvent) {
+      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
+        event.preventDefault();
+        searchRef.current?.focus();
+      }
+    }
+    window.addEventListener("keydown", focusSearch);
+    return () => window.removeEventListener("keydown", focusSearch);
+  }, []);
+
   const filteredIncidents = useMemo(() => {
     const term = search.toLowerCase().trim();
-    if (!term) return incidents;
-    return incidents.filter((incident) =>
-      `${incident.entity_key} ${incident.highest_severity} ${incident.risk_score}`
+    return incidents.filter((incident) => {
+      const matchesSeverity =
+        severityFilter === "all" || incident.highest_severity === severityFilter;
+      const matchesSearch =
+        !term ||
+        `${incident.entity_key} ${incident.highest_severity} ${incident.risk_score} ${incident.risk_reasons.join(" ")}`
+          .toLowerCase()
+          .includes(term);
+      return matchesSeverity && matchesSearch;
+    });
+  }, [incidents, search, severityFilter]);
+
+  const filteredAssets = useMemo(() => {
+    const term = search.toLowerCase().trim();
+    return assets.filter((asset) =>
+      `${asset.host} ${asset.asset_id} ${asset.owner} ${asset.environment} ${asset.criticality}`
         .toLowerCase()
         .includes(term),
     );
-  }, [incidents, search]);
+  }, [assets, search]);
+
+  const filteredAlerts = useMemo(() => {
+    const term = search.toLowerCase().trim();
+    return alerts.filter((alert) =>
+      `${alert.rule_name} ${alert.rule_id} ${alert.source} ${alert.host ?? ""} ${alert.user ?? ""} ${alert.src_ip ?? ""} ${alert.dst_ip ?? ""} ${alert.severity}`
+        .toLowerCase()
+        .includes(term),
+    );
+  }, [alerts, search]);
 
   const totalAlerts = incidents.reduce((sum, incident) => sum + incident.alert_count, 0);
   const reduction = totalAlerts
     ? Math.max(0, Math.round((1 - incidents.length / totalAlerts) * 100))
     : 0;
+  const highPriorityIncidents = incidents.filter(
+    (incident) =>
+      incident.highest_severity === "critical" || incident.highest_severity === "high",
+  );
+  const viewDetails: Record<WorkspaceView, { title: string; eyebrow: string }> = {
+    console: { title: "Incident Command", eyebrow: "Operations / Security Console" },
+    investigate: { title: "Investigation Workspace", eyebrow: "Operations / Evidence Review" },
+    assets: { title: "Asset Inventory", eyebrow: "Operations / Environment Context" },
+    telemetry: { title: "Telemetry Explorer", eyebrow: "Operations / Alert Evidence" },
+  };
+  const navigation: Array<{
+    id: WorkspaceView;
+    label: string;
+    icon: ReactNode;
+  }> = [
+    { id: "console", label: "Incident console", icon: <LayoutDashboard size={18} /> },
+    { id: "investigate", label: "Investigations", icon: <Crosshair size={18} /> },
+    { id: "assets", label: "Assets", icon: <Fingerprint size={18} /> },
+    { id: "telemetry", label: "Telemetry", icon: <Database size={18} /> },
+  ];
 
   return (
     <div className="app-shell">
       <aside className="sidebar">
-        <div className="brand-mark" aria-label="AI SOC">
+        <button
+          className="brand-mark"
+          aria-label="Return to incident console"
+          title="AI SOC"
+          onClick={() => setView("console")}
+        >
           <ShieldCheck size={22} strokeWidth={2.2} />
           <span>SOC</span>
-        </div>
+        </button>
         <nav className="side-nav" aria-label="Primary">
-          <button className="nav-item active" title="Incident console"><LayoutDashboard size={18} /><span>Console</span></button>
-          <button className="nav-item" title="Investigations"><Crosshair size={18} /><span>Investigate</span></button>
-          <button className="nav-item" title="Assets"><Fingerprint size={18} /><span>Assets</span></button>
-          <button className="nav-item" title="Telemetry"><Database size={18} /><span>Telemetry</span></button>
+          {navigation.map((item) => (
+            <button
+              key={item.id}
+              className={`nav-item ${view === item.id ? "active" : ""}`}
+              title={item.label}
+              aria-label={item.label}
+              aria-current={view === item.id ? "page" : undefined}
+              onClick={() => setView(item.id)}
+            >
+              {item.icon}
+              <span>{item.label}</span>
+            </button>
+          ))}
         </nav>
         <div className="analyst-avatar" title="Analyst">AR</div>
       </aside>
@@ -236,21 +435,73 @@ export default function App() {
       <main className="workspace">
         <header className="topbar">
           <div>
-            <p className="eyebrow">Operations / Security Console</p>
-            <h1>Incident Command</h1>
+            <p className="eyebrow">{viewDetails[view].eyebrow}</p>
+            <h1>{viewDetails[view].title}</h1>
           </div>
           <div className="topbar-actions">
             <label className="global-search">
               <Search size={15} />
               <input
+                ref={searchRef}
                 value={search}
                 onChange={(event) => setSearch(event.target.value)}
-                placeholder="Search incidents"
+                placeholder={
+                  view === "assets"
+                    ? "Search assets"
+                    : view === "telemetry"
+                      ? "Search alerts"
+                      : "Search incidents"
+                }
+                aria-label="Search current view"
               />
-              <span className="key-hint">⌘ K</span>
+              <span className="key-hint">Ctrl K</span>
             </label>
-            <button className="icon-button" title="Notifications"><Bell size={17} /><span className="notification-dot" /></button>
-            <button className="refresh-button" onClick={() => void loadIncidents()} disabled={loading}>
+            <div className="notification-wrap">
+              <button
+                className="icon-button"
+                title="Priority notifications"
+                aria-label="Priority notifications"
+                aria-expanded={notificationsOpen}
+                onClick={() => setNotificationsOpen((open) => !open)}
+              >
+                <Bell size={17} />
+                {highPriorityIncidents.length > 0 && <span className="notification-dot" />}
+              </button>
+              {notificationsOpen && (
+                <div className="notification-popover" role="dialog" aria-label="Priority notifications">
+                  <div className="popover-heading">
+                    <strong>Priority notifications</strong>
+                    <span>{highPriorityIncidents.length}</span>
+                  </div>
+                  {highPriorityIncidents.length ? highPriorityIncidents.map((incident) => (
+                    <button
+                      className="notification-item"
+                      key={incident.id}
+                      onClick={() => {
+                        setNotificationsOpen(false);
+                        setView("console");
+                        void loadIncident(incident.id);
+                      }}
+                    >
+                      <span className={`severity-dot severity-${incident.highest_severity}`} />
+                      <span>
+                        <strong>{entityLabel(incident.entity_key)}</strong>
+                        <small>{incident.highest_severity} · risk {incident.risk_score}</small>
+                      </span>
+                      <ChevronRight size={14} />
+                    </button>
+                  )) : (
+                    <p className="popover-empty">No high-priority incidents right now.</p>
+                  )}
+                </div>
+              )}
+            </div>
+            <button
+              className="refresh-button"
+              onClick={refreshCurrentView}
+              disabled={loading || pageLoading}
+              aria-label={`Refresh ${viewDetails[view].title.toLowerCase()}`}
+            >
               <RefreshCw size={15} className={loading ? "spinning" : ""} />
               Refresh
             </button>
@@ -272,124 +523,404 @@ export default function App() {
           <Metric icon={<Clock3 size={18} />} label="Mean triage" value="< 2m" trend="This session" tone="amber" />
         </div>
 
-        <div className="console-grid">
-          <section className="incident-column">
-            <div className="panel-header">
-              <div>
-                <div className="title-row">
-                  <h2>Priority queue</h2>
-                  <span className="live-pill"><span /> LIVE</span>
+        {view === "console" && (
+          <div className="console-grid">
+            <section className="incident-column">
+              <div className="panel-header">
+                <div>
+                  <div className="title-row">
+                    <h2>Priority queue</h2>
+                    <span className="live-pill"><span /> LIVE</span>
+                  </div>
+                  <p>{filteredIncidents.length} active incidents</p>
                 </div>
-                <p>{filteredIncidents.length} active incidents</p>
-              </div>
-              <button className="icon-button" title="Filter queue"><ListFilter size={16} /></button>
-            </div>
-            <div className="incident-list">
-              {filteredIncidents.length === 0 ? (
-                <div className="empty-state">
-                  <Database size={28} />
-                  <p>No incidents match this view</p>
-                  <span>Replay the simulated scenario to populate the queue.</span>
-                </div>
-              ) : filteredIncidents.map((incident) => (
-                <button
-                  key={incident.id}
-                  className={`incident-card ${selected?.id === incident.id ? "selected" : ""}`}
-                  onClick={() => void loadIncident(incident.id)}
-                >
-                  <span className={`risk-rail severity-${incident.highest_severity}`} />
-                  <div className="incident-card-main">
-                    <div className="incident-card-top">
-                      <span className={`severity-dot severity-${incident.highest_severity}`} />
-                      <span className="severity-label">{incident.highest_severity}</span>
-                      <span className="incident-age">Updated {formatTime(incident.updated_at)}</span>
+                <div className="filter-control">
+                  <button
+                    className={`icon-button ${severityFilter !== "all" ? "filter-active" : ""}`}
+                    title="Filter queue by severity"
+                    aria-label="Filter queue by severity"
+                    aria-expanded={filterOpen}
+                    onClick={() => setFilterOpen((open) => !open)}
+                  >
+                    <ListFilter size={16} />
+                  </button>
+                  {filterOpen && (
+                    <div className="filter-menu" role="group" aria-label="Filter by severity">
+                      {(["all", "critical", "high", "medium", "low"] as Array<Severity | "all">).map((severity) => (
+                        <button
+                          key={severity}
+                          className={severityFilter === severity ? "selected" : ""}
+                          aria-pressed={severityFilter === severity}
+                          onClick={() => {
+                            setSeverityFilter(severity);
+                            setFilterOpen(false);
+                          }}
+                        >
+                          {severity === "all" ? "All severities" : severity}
+                        </button>
+                      ))}
                     </div>
-                    <h3>{entityLabel(incident.entity_key)}</h3>
-                    <p>{incident.alert_count} correlated alerts · host entity</p>
-                  </div>
-                  <div className="risk-value">
-                    <strong>{incident.risk_score}</strong>
-                    <span>RISK</span>
-                  </div>
-                  <ChevronRight className="card-chevron" size={16} />
-                </button>
-              ))}
-            </div>
-          </section>
-
-          <section className="detail-column">
-            {selected ? (
-              <>
-                <div className="detail-header">
-                  <div className="detail-identity">
-                    <div className={`entity-icon severity-${selected.highest_severity}`}>
-                      <TerminalSquare size={19} />
-                    </div>
-                    <div>
-                      <div className="detail-overline">
-                        Incident <span>{selected.id.slice(0, 8).toUpperCase()}</span>
-                      </div>
-                      <h2>{entityLabel(selected.entity_key)}</h2>
-                    </div>
-                  </div>
-                  <div className="detail-actions">
-                    <button
-                      className={feedback === "true" ? "feedback-button chosen" : "feedback-button"}
-                      onClick={() => void submitFeedback(true)}
-                      title="Mark true positive"
-                    >
-                      <ThumbsUp size={15} /> TP
-                    </button>
-                    <button
-                      className={feedback === "false" ? "feedback-button chosen false" : "feedback-button"}
-                      onClick={() => void submitFeedback(false)}
-                      title="Mark false positive"
-                    >
-                      <ThumbsDown size={15} /> FP
-                    </button>
-                  </div>
-                </div>
-
-                <div className="detail-tabs" role="tablist">
-                  {([
-                    ["overview", "Overview"],
-                    ["timeline", "Evidence"],
-                    ["attack", "ATT&CK"],
-                    ["response", "Response"],
-                  ] as Array<[DetailTab, string]>).map(([value, label]) => (
-                    <button
-                      key={value}
-                      className={tab === value ? "active" : ""}
-                      onClick={() => setTab(value)}
-                      role="tab"
-                      aria-selected={tab === value}
-                    >
-                      {label}
-                      {value === "timeline" && <span>{selected.alert_count}</span>}
-                    </button>
-                  ))}
-                </div>
-
-                <div className="detail-content">
-                  {tab === "overview" && (
-                    <OverviewTab incident={selected} enrichment={enrichment} techniques={techniques} />
                   )}
-                  {tab === "timeline" && <TimelineTab alerts={selected.alerts} />}
-                  {tab === "attack" && <AttackTab techniques={techniques} />}
-                  {tab === "response" && <ResponseTab suggestions={suggestions} />}
                 </div>
-              </>
-            ) : (
-              <div className="detail-empty">
-                <Crosshair size={30} />
-                <h2>Select an incident</h2>
-                <p>Choose a priority event to inspect evidence and response options.</p>
               </div>
+              <div className="incident-list">
+                {filteredIncidents.length === 0 ? (
+                  <div className="empty-state">
+                    <Database size={28} />
+                    <p>No incidents match this view</p>
+                    <span>Replay the simulated scenario to populate the queue.</span>
+                  </div>
+                ) : filteredIncidents.map((incident) => (
+                  <button
+                    key={incident.id}
+                    className={`incident-card ${selected?.id === incident.id ? "selected" : ""}`}
+                    onClick={() => void loadIncident(incident.id)}
+                    aria-label={`Open ${incident.highest_severity} incident for ${entityLabel(incident.entity_key)}, risk ${incident.risk_score}`}
+                  >
+                    <span className={`risk-rail severity-${incident.highest_severity}`} />
+                    <div className="incident-card-main">
+                      <div className="incident-card-top">
+                        <span className={`severity-dot severity-${incident.highest_severity}`} />
+                        <span className="severity-label">{incident.highest_severity}</span>
+                        <span className="incident-age">Updated {formatTime(incident.updated_at)}</span>
+                      </div>
+                      <h3>{entityLabel(incident.entity_key)}</h3>
+                      <p>{incident.alert_count} correlated alerts · host entity</p>
+                    </div>
+                    <div className="risk-value">
+                      <strong>{incident.risk_score}</strong>
+                      <span>RISK</span>
+                    </div>
+                    <ChevronRight className="card-chevron" size={16} />
+                  </button>
+                ))}
+              </div>
+            </section>
+
+            <section className="detail-column">
+              {selected ? (
+                <>
+                  <div className="detail-header">
+                    <div className="detail-identity">
+                      <div className={`entity-icon severity-${selected.highest_severity}`}>
+                        <TerminalSquare size={19} />
+                      </div>
+                      <div>
+                        <div className="detail-overline">
+                          Incident <span>{selected.id.slice(0, 8).toUpperCase()}</span>
+                        </div>
+                        <h2>{entityLabel(selected.entity_key)}</h2>
+                      </div>
+                    </div>
+                    <div className="detail-actions">
+                      <button
+                        className={feedback === "true" ? "feedback-button chosen" : "feedback-button"}
+                        onClick={() => void submitFeedback(true)}
+                        title="Mark true positive"
+                        aria-label="Mark true positive"
+                      >
+                        <ThumbsUp size={15} /> TP
+                      </button>
+                      <button
+                        className={feedback === "false" ? "feedback-button chosen false" : "feedback-button"}
+                        onClick={() => void submitFeedback(false)}
+                        title="Mark false positive"
+                        aria-label="Mark false positive"
+                      >
+                        <ThumbsDown size={15} /> FP
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="detail-tabs" role="tablist" aria-label="Incident detail sections">
+                    {([
+                      ["overview", "Overview"],
+                      ["timeline", "Evidence"],
+                      ["attack", "ATT&CK"],
+                      ["response", "Response"],
+                    ] as Array<[DetailTab, string]>).map(([value, label]) => (
+                      <button
+                        key={value}
+                        className={tab === value ? "active" : ""}
+                        onClick={() => setTab(value)}
+                        role="tab"
+                        aria-selected={tab === value}
+                      >
+                        {label}
+                        {value === "timeline" && <span>{selected.alert_count}</span>}
+                      </button>
+                    ))}
+                  </div>
+
+                  <div className="detail-content">
+                    {tab === "overview" && (
+                      <OverviewTab incident={selected} enrichment={enrichment} techniques={techniques} />
+                    )}
+                    {tab === "timeline" && <TimelineTab alerts={selected.alerts} />}
+                    {tab === "attack" && <AttackTab techniques={techniques} />}
+                    {tab === "response" && <ResponseTab suggestions={suggestions} />}
+                  </div>
+                </>
+              ) : (
+                <div className="detail-empty">
+                  <Crosshair size={30} />
+                  <h2>Select an incident</h2>
+                  <p>Choose a priority event to inspect evidence and response options.</p>
+                </div>
+              )}
+            </section>
+          </div>
+        )}
+
+        {view !== "console" && (
+          <div className="workspace-page">
+            {pageError && <p className="page-error" role="alert">{pageError}</p>}
+            {view === "investigate" && (
+              <InvestigationPanel
+                incident={selected}
+                result={investigation}
+                loading={investigationLoading}
+                error={investigationError}
+                onGenerate={() => void generateInvestigation()}
+                onReturn={() => setView("console")}
+              />
             )}
-          </section>
-        </div>
+            {view === "assets" && (
+              <AssetsPanel assets={filteredAssets} loading={pageLoading} />
+            )}
+            {view === "telemetry" && (
+              <TelemetryPanel
+                alerts={filteredAlerts}
+                loading={pageLoading}
+                onOpenIncident={(id) => {
+                  setView("console");
+                  void loadIncident(id);
+                }}
+              />
+            )}
+          </div>
+        )}
       </main>
     </div>
+  );
+}
+
+function InvestigationPanel({
+  incident,
+  result,
+  loading,
+  error,
+  onGenerate,
+  onReturn,
+}: {
+  incident: IncidentDetail | null;
+  result: Investigation | null;
+  loading: boolean;
+  error: string;
+  onGenerate: () => void;
+  onReturn: () => void;
+}) {
+  return (
+    <section className="page-panel">
+      <div className="page-panel-heading">
+        <div>
+          <p className="section-kicker">Evidence-grounded analysis</p>
+          <h2>{incident ? entityLabel(incident.entity_key) : "No incident selected"}</h2>
+          <p>
+            {incident
+              ? `${incident.alert_count} alerts · ${incident.highest_severity} · risk ${incident.risk_score}`
+              : "Select an incident in the console before starting an investigation."}
+          </p>
+        </div>
+        <button className="refresh-button" onClick={onGenerate} disabled={!incident || loading}>
+          <FileSearch size={15} className={loading ? "spinning" : ""} />
+          {loading ? "Investigating" : "Generate investigation"}
+        </button>
+      </div>
+
+      {error && <p className="page-error" role="alert">{error}</p>}
+      {!incident ? (
+        <div className="page-empty">
+          <Crosshair size={24} />
+          <p>Choose an incident to inspect its evidence and investigation.</p>
+          <button className="refresh-button" onClick={onReturn}>Open incident console</button>
+        </div>
+      ) : result ? (
+        <div className="investigation-grid">
+          <section className="analysis-card full-width">
+            <div className="card-title-row">
+              <div>
+                <p className="section-kicker">Assessment</p>
+                <h3>Incident summary</h3>
+              </div>
+              <span className={`confidence-badge confidence-${result.confidence}`}>
+                {result.confidence} confidence
+              </span>
+            </div>
+            <p className="investigation-copy">{result.summary}</p>
+            <div className="context-row">
+              <span>Stage</span>
+              <strong>{result.likely_attack_stage}</strong>
+            </div>
+          </section>
+
+          <section className="analysis-card">
+            <p className="section-kicker">Technique reasoning</p>
+            <h3>Mapped behavior</h3>
+            {result.technique_reasoning.length ? (
+              <ul className="investigation-list">
+                {result.technique_reasoning.map((item) => (
+                  <li key={`${item.technique_id}-${item.reasoning}`}>
+                    <strong>{item.technique_id}</strong>
+                    <span>{item.reasoning}</span>
+                    <small>{item.evidence_alert_ids.length} alert references</small>
+                  </li>
+                ))}
+              </ul>
+            ) : <p className="muted-copy">No technique reasoning was supported by the evidence.</p>}
+          </section>
+
+          <section className="analysis-card">
+            <p className="section-kicker">Recommended next steps</p>
+            <h3>Human-reviewed actions</h3>
+            {result.response_steps.length ? (
+              <ul className="investigation-list">
+                {result.response_steps.map((step, index) => (
+                  <li key={`${step.phase}-${index}`}>
+                    <strong>{step.phase}</strong>
+                    <span>{step.recommendation}</span>
+                    <small>{step.evidence_alert_ids.length} alert references · approval required</small>
+                  </li>
+                ))}
+              </ul>
+            ) : <p className="muted-copy">No response steps were returned.</p>}
+          </section>
+
+          <section className="analysis-card full-width">
+            <p className="section-kicker">Verifiable evidence</p>
+            <h3>Citations</h3>
+            <ul className="investigation-list">
+              {result.evidence_citations.map((citation) => (
+                <li key={citation.alert_id}>
+                  <strong>{citation.alert_id.slice(0, 8).toUpperCase()}</strong>
+                  <span>{citation.excerpt}</span>
+                </li>
+              ))}
+            </ul>
+          </section>
+        </div>
+      ) : (
+        <div className="page-empty">
+          <FileSearch size={24} />
+          <p>Generate a structured investigation from this incident's evidence.</p>
+          <span>The model must cite alert evidence; unavailable providers are reported explicitly.</span>
+        </div>
+      )}
+    </section>
+  );
+}
+
+function AssetsPanel({ assets, loading }: { assets: Asset[]; loading: boolean }) {
+  return (
+    <section className="page-panel">
+      <div className="page-panel-heading">
+        <div>
+          <p className="section-kicker">Environment context</p>
+          <h2>Known assets</h2>
+          <p>Asset criticality and ownership from the configured inventory.</p>
+        </div>
+        <span className="count-chip">{assets.length} assets</span>
+      </div>
+      {loading ? (
+        <div className="page-empty"><RefreshCw size={20} className="spinning" /><p>Loading asset inventory…</p></div>
+      ) : assets.length ? (
+        <div className="asset-grid">
+          {assets.map((asset) => (
+            <article className="asset-card" key={asset.asset_id}>
+              <div className="asset-card-heading">
+                <div className="suggestion-icon"><Fingerprint size={17} /></div>
+                <span className={`criticality-badge criticality-${asset.criticality}`}>
+                  {asset.criticality}
+                </span>
+              </div>
+              <h3>{asset.host}</h3>
+              <p>{asset.asset_id}</p>
+              <dl>
+                <div><dt>Owner</dt><dd>{asset.owner}</dd></div>
+                <div><dt>Environment</dt><dd>{asset.environment}</dd></div>
+              </dl>
+            </article>
+          ))}
+        </div>
+      ) : (
+        <div className="page-empty">
+          <Fingerprint size={24} />
+          <p>No assets match this search or the configured inventory is empty.</p>
+        </div>
+      )}
+    </section>
+  );
+}
+
+function TelemetryPanel({
+  alerts,
+  loading,
+  onOpenIncident,
+}: {
+  alerts: Alert[];
+  loading: boolean;
+  onOpenIncident: (incidentId: string) => void;
+}) {
+  return (
+    <section className="page-panel">
+      <div className="page-panel-heading">
+        <div>
+          <p className="section-kicker">Normalized security events</p>
+          <h2>Recent telemetry</h2>
+          <p>Showing up to 200 most recent alerts. Search filters this list.</p>
+        </div>
+        <span className="count-chip">{alerts.length} alerts</span>
+      </div>
+      {loading ? (
+        <div className="page-empty"><RefreshCw size={20} className="spinning" /><p>Loading telemetry…</p></div>
+      ) : alerts.length ? (
+        <div className="telemetry-list">
+          {alerts.map((alert) => (
+            <article className="telemetry-card" key={alert.id}>
+              <div className="telemetry-card-heading">
+                <div>
+                  <span className={`severity-text severity-${alert.severity}`}>{alert.severity}</span>
+                  <h3>{alert.rule_name}</h3>
+                </div>
+                <time>{formatTime(alert.timestamp)}</time>
+              </div>
+              <div className="event-meta">
+                <span><Database size={12} /> {alert.source}</span>
+                {alert.host && <span><TerminalSquare size={12} /> {alert.host}</span>}
+                {alert.user && <span><UserRound size={12} /> {alert.user}</span>}
+                {alert.src_ip && <span><Globe2 size={12} /> {alert.src_ip}</span>}
+                {alert.dst_ip && <span><Globe2 size={12} /> {alert.dst_ip}</span>}
+                <span>Rule {alert.rule_id}</span>
+              </div>
+              <div className="telemetry-card-actions">
+                <details>
+                  <summary>View raw event</summary>
+                  <pre>{JSON.stringify(alert.raw_event, null, 2)}</pre>
+                </details>
+                <button className="text-button" onClick={() => onOpenIncident(alert.incident_id)}>
+                  Open incident <ChevronRight size={14} />
+                </button>
+              </div>
+            </article>
+          ))}
+        </div>
+      ) : (
+        <div className="page-empty">
+          <Database size={24} />
+          <p>No alerts match this search.</p>
+        </div>
+      )}
+    </section>
   );
 }
 
