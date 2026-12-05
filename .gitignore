@@ -1,0 +1,12 @@
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.coverage
+.venv/
+.env
+backend/soc.db
+backend/*.egg-info/
+frontend/node_modules/
+frontend/dist/
+frontend/.vite/
+*.log

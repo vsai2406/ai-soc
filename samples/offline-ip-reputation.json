@@ -1,0 +1,12 @@
+{
+  "198.51.100.24": {
+    "classification": "documentation",
+    "score": 0,
+    "reason": "RFC 5737 documentation address used only by the demo."
+  },
+  "192.0.2.10": {
+    "classification": "documentation",
+    "score": 0,
+    "reason": "RFC 5737 documentation address used only by the demo."
+  }
+}

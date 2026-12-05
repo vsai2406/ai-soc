@@ -1,0 +1,3 @@
+asset_id,host,criticality,owner,environment
+asset-win-srv-01,win-srv-01.lab,critical,Demo IT,lab
+asset-workstation-17,workstation-17.lab,medium,Demo Endpoint Team,lab

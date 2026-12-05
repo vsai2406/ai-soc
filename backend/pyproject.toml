@@ -1,0 +1,30 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "ai-soc-api"
+version = "0.1.0"
+description = "Defensive SOC alert triage MVP"
+requires-python = ">=3.11"
+dependencies = [
+  "aiosqlite>=0.20",
+  "asyncpg>=0.29",
+  "fastapi>=0.110",
+  "pydantic>=2.6",
+  "sqlalchemy[asyncio]>=2.0",
+  "uvicorn[standard]>=0.27",
+]
+
+[project.optional-dependencies]
+test = [
+  "httpx>=0.27",
+  "pytest>=8.0",
+]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]
+
+[tool.setuptools]
+packages = ["app"]

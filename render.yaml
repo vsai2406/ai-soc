@@ -1,0 +1,23 @@
+services:
+  - type: web
+    name: ai-soc-vsai2406-api
+    runtime: docker
+    plan: free
+    dockerfilePath: ./backend/Dockerfile
+    dockerContext: .
+    healthCheckPath: /api/health
+    envVars:
+      - key: DATABASE_URL
+        value: sqlite+aiosqlite:///./soc.db
+      - key: CORS_ORIGINS
+        value: https://ai-soc-vsai2406-mibj.onrender.com
+
+  - type: web
+    name: ai-soc-vsai2406
+    runtime: static
+    rootDir: frontend
+    buildCommand: npm ci && npm run build
+    staticPublishPath: dist
+    envVars:
+      - key: VITE_API_URL
+        value: https://ai-soc-vsai2406-api-mibj.onrender.com

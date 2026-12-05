@@ -1,0 +1,47 @@
+[
+  {
+    "source": "simulated-wazuh",
+    "host": "win-srv-01.lab",
+    "user": "svc-backup",
+    "src_ip": "198.51.100.24",
+    "dst_ip": "192.0.2.10",
+    "rule_id": "AUTH-FAIL-001",
+    "rule_name": "Repeated authentication failures",
+    "severity": "medium",
+    "raw_event": {
+      "event_type": "authentication_failure",
+      "count": 12,
+      "note": "Synthetic event for defensive product demonstration."
+    }
+  },
+  {
+    "source": "simulated-suricata",
+    "host": "win-srv-01.lab",
+    "user": "svc-backup",
+    "src_ip": "198.51.100.24",
+    "dst_ip": "192.0.2.10",
+    "rule_id": "AUTH-SUCCESS-002",
+    "rule_name": "Successful remote logon after repeated failures",
+    "severity": "high",
+    "raw_event": {
+      "event_type": "remote_logon",
+      "protocol": "RDP",
+      "note": "Synthetic event; no connection was made."
+    }
+  },
+  {
+    "source": "simulated-wazuh",
+    "host": "win-srv-01.lab",
+    "user": "svc-backup",
+    "src_ip": "198.51.100.24",
+    "dst_ip": "192.0.2.10",
+    "rule_id": "PROC-ANOMALY-003",
+    "rule_name": "Unusual process activity after remote logon",
+    "severity": "critical",
+    "raw_event": {
+      "event_type": "suspicious_process",
+      "process_name": "example-admin-tool.exe",
+      "note": "Synthetic telemetry only; no process was executed."
+    }
+  }
+]
